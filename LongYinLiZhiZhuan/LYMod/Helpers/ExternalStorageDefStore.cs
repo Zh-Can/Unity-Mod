@@ -73,6 +73,29 @@ public class ExternalStorageDefStore
         }
     }
 
+    /// <summary>
+    /// 删除一份 sidecar（藏宝阁里这本书被销毁时调用）。
+    /// 只删文件，不动当前存档里的定义，已学会这门武学的角色不受影响。
+    /// </summary>
+    public static bool Remove(int skillID)
+    {
+        try
+        {
+            if (skillID <= 0) return false;
+
+            var path = PathOf(skillID);
+            if (!File.Exists(path)) return false;
+
+            File.Delete(path);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Plugin.LOG.Warning("[LYMod] 删除武学定义失败: id=" + skillID + " " + ex.Message);
+            return false;
+        }
+    }
+
     /// <summary>记一条"这本书找不到定义"的流水，方便事后从别处找回。</summary>
     public static void WriteOrphan(int skillID, string itemName)
     {

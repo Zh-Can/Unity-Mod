@@ -202,11 +202,15 @@ public class RollHelper
 
     private static string _shopParam;
 
+    /// <summary>记录 _shopParam 是在哪个剧情事件里生成的，用来判断它是否属于当前商店。</summary>
+    private static string _shopParamEventName;
+
     [HarmonyPostfix]
     [HarmonyPatch(typeof(PlotController), nameof(PlotController.GeneratePlotShop))]
     public static void GeneratePlotShop(PlotController __instance,string shopParam)
     {
         _shopParam = shopParam;
+        _shopParamEventName = __instance != null ? __instance.nowEvent?.eventName : null;
     }
 
     // 野外商人 + 鬼市 + 官府兑换 + 商店
@@ -219,16 +223,50 @@ public class RollHelper
         if (pc == null || !flag || tuic == null || !tuic.tradeUI.activeInHierarchy || gc == null) { return; }
         var buildUI = BuildingUIController.Instance;
         var eventName = pc.nowEvent?.eventName;
-        if (player.GetArea() == null || eventName == "商号甩卖" || eventName == "家传兵器")
+
+        // 判断 _shopParam 是不是"这个事件刚刚生成的"。
+        // 野外商人/鬼市/家传兵器/商号甩卖都会走 GeneratePlotShop，所以正常一定匹配；
+        // 官府仓库和建筑商店不走，它们的 param 会停在别的事件上，靠这一点区分。
+        var paramBelongsToThisEvent = !string.IsNullOrEmpty(_shopParam) &&
+                                      string.Equals(_shopParamEventName, eventName, StringComparison.Ordinal);
+
+        var isGovern = tuic.tradeUIType == TradeUIType.GovernStorage;
+
+        var targetBuildingData = buildUI != null ? buildUI.targetBuildingData : null;
+        var buildingList = targetBuildingData?.shopItemList;
+        var rightList = tuic.rightList.targetItemList;
+
+        var isKnownPlotShopEvent = eventName == "商号甩卖" || eventName == "家传兵器" || eventName == "中元鬼市";
+
+        // 用原生指针比较，Il2Cpp 每次访问字段可能返回新的托管包装对象，ReferenceEquals 不可靠
+        var sameList = buildingList != null && rightList != null && rightList.Pointer == buildingList.Pointer;
+
+        // 建筑商店：右列表就是这栋建筑的商店列表，或者玩家正站在区域内且 param 不属于当前事件。
+        // 关键修复：只有 param 不属于当前事件时才让建筑分支生效，
+        // 否则上一次开过的建筑 UI 残留会把野外商店截走（野外商店 roll 不动就是这个原因）。
+        var isBuildingShop = !isGovern && targetBuildingData != null && !isKnownPlotShopEvent &&
+                             (sameList ||
+                              (!paramBelongsToThisEvent && player.GetArea() != null));
+
+        // 官府 → 建筑 → 其余一律按剧情商店（野外商人/鬼市/家传兵器/商号甩卖）
+        var isPlotShop = !isGovern && (paramBelongsToThisEvent || !isBuildingShop);
+
+        if (!paramBelongsToThisEvent && isBuildingShop)
         {
+            Plugin.LOG.Msg($"[Roll] 判定为建筑商店（event={eventName}, paramEvent={_shopParamEventName}）");
+        }
+
+        if (isPlotShop)
+        {
+            if (!paramBelongsToThisEvent)
+            {
+                Plugin.LOG.Msg($"[Roll] 剧情商店刷新（param 来自 {_shopParamEventName ?? "无"}，当前事件 {eventName ?? "无"}）");
+            }
+
             var rightItemListData = tuic.rightList.targetItemList;
             rightItemListData.money = 5000;
     
             if (string.IsNullOrEmpty(_shopParam)) return;
-            
-            // tuic.rightList.ClearAllItem();
-            tuic.rightList.targetItemList.ClearAllItem();
-            // rightItemListData.allItem.Clear();
             
             // 分割参数
             string[] parts = _shopParam.Split('-');
@@ -248,6 +286,17 @@ public class RollHelper
                     itemTypes.Add(int.Parse(typeStr));
                 }
             }
+
+            // 防呆：param 不属于当前事件时，才用类别是否吻合来兜底；
+            // 属于当前事件说明就是这家店刚生成的，直接信任，避免把野外商店误拦。
+            if (!paramBelongsToThisEvent && !ShopListMatchesTypes(rightItemListData, itemTypes))
+            {
+                Plugin.LOG.Warning($"[Roll] shopParam 与当前商店不符，跳过本次刷新" +
+                                   $"（event={eventName}, param={_shopParam}）");
+                return;
+            }
+
+            tuic.rightList.targetItemList.ClearAllItem();
             // 计算商店等级
             float eventDifficulty = pc.nowEvent.difficulty;
             float shopLevel = (1.0f - (eventDifficulty * 0.005f)) * (eventDifficulty * baseLevel);
@@ -287,8 +336,9 @@ public class RollHelper
                 MelonCoroutines.Start(MarkOwnedBooksCoroutine(tuic));
             }
         }
-        else if(tuic.tradeUIType == TradeUIType.GovernStorage)
+        else if (isGovern)
         {
+            Plugin.LOG.Msg($"[Roll] 官府大内宝物刷新（eventName={eventName}，已忽略剧情事件）");
             gc.RefreshGovernStorage();
             tuic.rightList.RefreshItemList(true);
             
@@ -298,7 +348,7 @@ public class RollHelper
                 MelonCoroutines.Start(MarkOwnedBooksCoroutine(tuic));
             }
         }
-        else if (buildUI != null && buildUI.targetBuildingData != null)
+        else if (isBuildingShop)
         {
             
             if (buildUI == null || buildUI.targetBuildingData == null) return;
@@ -363,6 +413,30 @@ public class RollHelper
             quickDetail.nowShowObject = null;
             quickDetail.detailDirty = true;
         }
+    }
+
+    /// <summary>列表里至少有一件物品的类别落在参数里（空列表视为匹配）。</summary>
+    private static bool ShopListMatchesTypes(ItemListData list, Il2CppSystem.Collections.Generic.List<int> types)
+    {
+        if (types == null || types.Count == 0) return true;
+
+        try
+        {
+            if (list?.allItem == null || list.allItem.Count == 0) return true;
+
+            for (var i = 0; i < list.allItem.Count; i++)
+            {
+                var item = list.allItem[i];
+                if (item == null) continue;
+                if (types.Contains((int)item.type)) return true;
+            }
+        }
+        catch
+        {
+            return true;   // 读不动就放行，别因为防呆把功能卡死
+        }
+
+        return false;
     }
 
     /// <summary>

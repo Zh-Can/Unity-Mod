@@ -116,6 +116,7 @@ public class Plugin : MelonMod
     public MelonPreferences_Entry<bool> CustomSkillNumLimitFlag = null!; // 自创武学数量限制解除开关
     public MelonPreferences_Entry<bool> CustomSkillPoint999Flag = null!; // 自创武学点数设置999开关
     public MelonPreferences_Entry<bool> CustomSkillIntoShowRoomFlag = null!; // 自创武学可放入藏宝阁
+    public MelonPreferences_Entry<bool> SpeAddScrollFlag = null!; // 自创特性列表加滚动条
     
     private MelonPreferences_Entry<bool> _useModifier = null!; // 使用组合键
     private MelonPreferences_Entry<KeyCode> _key1 = null!; // 第一个键
@@ -272,6 +273,7 @@ public class Plugin : MelonMod
         CustomSkillNumLimitFlag = MainCategory.CreateEntry("CustomSkillNumLimitFlag", false,  description: "自创武学数量限制解除开关");
         CustomSkillPoint999Flag = MainCategory.CreateEntry("CustomSkillPoint999Flag", false,  description: "自创武学点数设置999开关");
         CustomSkillIntoShowRoomFlag = MainCategory.CreateEntry("CustomSkillIntoShowRoomFlag", false,  description: "自创武学可放入藏宝阁");
+        SpeAddScrollFlag = MainCategory.CreateEntry("SpeAddScrollFlag", true,  description: "自创特性列表加滚动条");
         #endregion
       
         var harmony = new HarmonyLib.Harmony("LYMod");
@@ -312,6 +314,7 @@ public class Plugin : MelonMod
         harmony.PatchAll(typeof(AskHeroJoinForcePatches));
         harmony.PatchAll(typeof(CustomSkillPatchers));
         harmony.PatchAll(typeof(ExternalStoragePatches));
+        harmony.PatchAll(typeof(CustomSkillUIPatches));
         
         LOG.Msg("===================================================");
         LOG.Msg("【LYMod】LYMod is loaded! 默认打开窗体：左alt + e !");
@@ -770,6 +773,7 @@ public class Plugin : MelonMod
             .AddAutoSave("轻功训练不受击", DodgeHitFlag)
             .AddAutoSaveRow("自创武学次数解除限制", CustomSkillNumLimitFlag, "自创武学点数999", CustomSkillPoint999Flag)
             .AddAutoSave("自创武学可放入藏宝阁", CustomSkillIntoShowRoomFlag)
+            .AddAutoSave("自创特性列表滚动条", SpeAddScrollFlag)
             .Space(10)
             .AddLabelRow("突破属性修改方案1：")
             .BeginHorizontal()

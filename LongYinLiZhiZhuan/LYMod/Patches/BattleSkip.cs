@@ -9,6 +9,12 @@ public static class BattleSkip
     private static float _storedEnemyTotalHp;
     private static bool _isSkipping = false;
 
+    /// <summary>
+    /// 本次战斗是否真的走了"跳过"。只有为 true 时，贡献统计才允许用缓存值覆盖，
+    /// 否则正常打完的战斗会被上一次跳过的数据污染。
+    /// </summary>
+    private static bool _skipStatsValid;
+
     [HarmonyPatch(typeof(BattleController), nameof(BattleController.StartBattleButtonClicked))]
     public static class StartBattleButtonClickedPatch
     {
@@ -18,6 +24,7 @@ public static class BattleSkip
             
             // 重置跳过状态，确保新战斗可以正常跳过
             _isSkipping = false;
+            _skipStatsValid = false;
         }
     }
     
@@ -100,16 +107,13 @@ public static class BattleSkip
             GetEnemyInfo(__instance, playerTeamID, out var enemyCount, out var enemyTotalHP);
             _storedEnemyCount = enemyCount;
             _storedEnemyTotalHp = enemyTotalHP;
-            
-            var playerUnit = __instance.playerBattleUnit;
-            if (playerUnit != null)
-            {
-                if (playerUnit.battleInfo == null) playerUnit.battleInfo = new BattleInfoData();
-                playerUnit.battleInfo.makeDamage = _storedEnemyTotalHp;
-                playerUnit.battleInfo.takeDamage = 0f;
-                playerUnit.battleInfo.enemyKilled = _storedEnemyCount;
-                playerUnit.battleInfo.enemyKillScorePercent = _storedEnemyTotalHp;
-            }
+
+            // 不能只写 playerBattleUnit：跳过时它可能还没赋值（为 null），
+            // 结算就会读到 0，表现成"不显示伤害/击败人数"。
+            // 这里遍历玩家队伍，按 playerControl 找真正的玩家单位；
+            // 全自动战斗中没人 playerControl 时，退化为队伍第一个非召唤单位。
+            _skipStatsValid = true;
+            ApplySkipStats(__instance, playerTeamID);
 
             if (Plugin.Instance.BattleSkipAddExpFlag.Value)
             {
@@ -131,6 +135,60 @@ public static class BattleSkip
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// 把"秒杀全部敌人"的统计写进玩家单位的 battleInfo。
+    /// 结算界面读的是 BattleUnit.battleInfo，写错对象或对象为 null 就会显示 0。
+    /// </summary>
+    private static void ApplySkipStats(BattleController bc, int playerTeamID)
+    {
+        var teams = bc.teams;
+        if (teams == null) return;
+
+        BattleUnit fallback = null;
+        var wrotePlayerControl = false;
+
+        foreach (var team in teams)
+        {
+            if (team == null || team.ID != playerTeamID) continue;
+
+            var units = team.battleUnits;
+            if (units == null) continue;
+
+            foreach (var unit in units)
+            {
+                if (unit == null || unit.summonSourceHero != null) continue;
+
+                if (unit.playerControl)
+                {
+                    WriteUnitStats(unit);
+                    wrotePlayerControl = true;
+                }
+                else if (fallback == null)
+                {
+                    fallback = unit;
+                }
+            }
+        }
+
+        // 全自动/跳过时可能没有任何单位被标记为玩家控制，兜底写队伍第一个单位
+        if (!wrotePlayerControl && fallback != null)
+        {
+            WriteUnitStats(fallback);
+        }
+    }
+
+    private static void WriteUnitStats(BattleUnit unit)
+    {
+        if (unit == null) return;
+
+        if (unit.battleInfo == null) unit.battleInfo = new BattleInfoData();
+
+        unit.battleInfo.makeDamage = _storedEnemyTotalHp;
+        unit.battleInfo.takeDamage = 0f;
+        unit.battleInfo.enemyKilled = _storedEnemyCount;
+        unit.battleInfo.enemyKillScorePercent = _storedEnemyTotalHp;
     }
 
     private static void GetEnemyInfo(BattleController bc, int playerTeamID, out int enemyCount, out float enemyTotalHP)
@@ -178,16 +236,19 @@ public static class BattleSkip
         public static void Prefix(BattleController __instance, BattleUnit targetUnit, bool win)
         {
             if (!Plugin.Instance.BattleSkipFlag.Value) return;
+
+            // 只有本次真的是跳过，才用缓存值覆盖；否则正常战斗会显示上一次跳过的数据
+            if (!_skipStatsValid) return;
             
             // 跳过召唤物（summonSourceHero != null 表示是召唤物）
             if (targetUnit == null || targetUnit.summonSourceHero != null) return;
-            if (targetUnit.battleInfo == null) return;
-            if (targetUnit.heroData == null || targetUnit.heroData.heroID != 0) return;
+            if (targetUnit.battleInfo == null) targetUnit.battleInfo = new BattleInfoData();
 
-            targetUnit.battleInfo.makeDamage = _storedEnemyTotalHp;
-            targetUnit.battleInfo.takeDamage = 0f;
-            targetUnit.battleInfo.enemyKilled = _storedEnemyCount;
-            targetUnit.battleInfo.enemyKillScorePercent = _storedEnemyTotalHp;
+            // 玩家单位靠 playerControl 认，不能只认 heroID == 0（玩家的 heroID 不一定是 0）
+            if (!targetUnit.playerControl && (targetUnit.heroData == null || targetUnit.heroData.heroID != 0))
+                return;
+
+            WriteUnitStats(targetUnit);
         }
     }
     
@@ -199,6 +260,9 @@ public static class BattleSkip
     {
         public static void Postfix()
         {
+            // 注意：不要在这里清 _skipStatsValid。
+            // BattleEnd 可能早于结算里的 CountHeroBattleContribution 执行，
+            // 清了标记会导致结算读不到跳过统计。标记留到下一场战斗开始时重置。
             _isSkipping = false;
         }
     }
